@@ -12,7 +12,7 @@
 - **收益计算**：预计年分红 = 每股年分红 × 股数；成本息率 = 预计年分红 ÷ 总投入。
 - **分红详情**：点击持仓卡片进入详情页，查看估值摘要与历史现金分红明细（报告期、每股派息、除息日、状态）。
 - **持仓总览**：总投入、预计年分红合计、综合成本息率。
-- **离线可用**：股票库随安装包内置，无需网络。
+- **离线可用**：内置 1120 只 A 股、9 个行业分红库，无需网络。
 
 ## 界面
 
@@ -49,7 +49,7 @@
 │   ├── build.gradle.kts
 │   └── src/main/
 │       ├── AndroidManifest.xml
-│       ├── assets/databases/         # 内置股票库：list.db（股票列表）+ type_cash.db（分红明细）
+│       ├── assets/databases/         # 内置股票库：list.db（股票列表）+ type_*.db（按行业拆分的分红明细）
 │       ├── java/com/carry/stock/
 │       │   ├── MainActivity.kt       # 入口，挂载主题与首页
 │       │   ├── data/                 # 持仓库与股票库读取
@@ -66,12 +66,13 @@
 
 | | 个人数据 | 股票数据 |
 | --- | --- | --- |
-| 文件 | `holdings.db`（应用私有目录） | `assets/databases/list.db` + `type_cash.db` |
+| 文件 | `holdings.db`（应用私有目录） | `assets/databases/list.db` + `type_*.db`（按行业拆分，共 9 个） |
 | 读写 | 读写，由应用自管 | 只读（`OPEN_READONLY`） |
 | 来源 | 用户输入 | 随安装包内置，启动时拷贝到私有目录 `filesDir/databases/` |
 | 表 | `holdings(id, code, name, cost_price, shares)` | `stock_list(code, name, type, db_file, updated_at)`、`dividend(code, report_date, plan_no, ex_date, ..., cash_per_10, ...)` |
 
 - 持仓只保存股票代码，估值时实时查询股票库；
+- 内置股票库覆盖消费、能源、金融、医疗、制造、材料、地产、科技、运输 9 个行业共 1120 只 A 股，按 `list.db` 中 `stock_list.db_file` 路由到对应的 `type_*.db`；
 - 股票库缺失或持仓对应股票不受支持时不会崩溃，估值按 0 处理；
 - 个人数据与股票数据物理隔离，替换股票库文件不影响已有持仓。
 
