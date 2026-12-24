@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.Stock" parent="android:Theme.Material.NoActionBar" />
+    <style name="Theme.Stock" parent="android:Theme.Material.NoActionBar">
+        <!-- 与页面背景同色,避免启动时闪烁 -->
+        <item name="android:windowBackground">@color/bg</item>
+    </style>
 </resources>
