@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 红黑树:深色底上的二叉树(红节点=股息收益,黑节点=持仓积累),无树干;
+     最右侧金色节点=正在生成的新收益 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 枝干 -->
+    <path
+        android:pathData="M54,38 L38,54 M54,38 L70,54 M38,54 L30,72 M38,54 L46,72 M70,54 L62,72 M70,54 L78,72"
+        android:strokeColor="#8B93A1"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round" />
+    <!-- 红节点:根 + 叶 -->
+    <path
+        android:fillColor="#FF5C5C"
+        android:pathData="M47,38 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0
+                           M24.5,72 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0
+                           M40.5,72 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0
+                           M56.5,72 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0" />
+    <!-- 黑节点 -->
+    <path
+        android:fillColor="#0E1116"
+        android:strokeColor="#8B93A1"
+        android:strokeWidth="2"
+        android:pathData="M33,54 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 M65,54 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+    <!-- 金色节点:最右侧正在生成的新收益 -->
+    <path
+        android:fillColor="#F5B841"
+        android:pathData="M72.5,72 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0" />
+</vector>

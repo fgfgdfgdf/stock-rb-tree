@@ -1,0 +1,490 @@
+package com.carry.stock.ui
+
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
+import com.carry.stock.data.Dividend
+import com.carry.stock.data.Holding
+import com.carry.stock.data.HoldingsDb
+import com.carry.stock.data.Stock
+import com.carry.stock.data.StockRepo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** 一条持仓 + 估值结果 */
+data class Row(
+    val holding: Holding,
+    val perShare: Double,   // 近12个月每股分红
+    val annual: Double,    // 预计年分红 = perShare * 股数
+    val cost: Double,      // 总成本 = 成本价 * 股数
+    val yieldPct: Double,  // 成本息率 % = annual / cost
+)
+
+private fun money(v: Double) = "¥%,.2f".format(v)
+private fun pct(v: Double) = "%.2f%%".format(v)
+private fun sharesText(v: Double) = if (v % 1.0 == 0.0) "%,d".format(v.toLong()) else "%.2f".format(v)
+
+@Composable
+fun HoldingsScreen() {
+    val context = LocalContext.current
+    val holdingsDb = remember { HoldingsDb(context) }
+    val repo = remember { StockRepo(context) }
+    var rows by remember { mutableStateOf<List<Row>?>(null) }
+    var showAdd by remember { mutableStateOf(false) }
+    var editHolding by remember { mutableStateOf<Holding?>(null) }
+    var detailId by remember { mutableStateOf<Long?>(null) }
+    val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var years by remember { mutableStateOf(prefs.getInt("years", 1)) }
+
+    // 载入持仓并估值(IO: assets 拷贝 + sqlite 查询)
+    suspend fun load(years: Int): List<Row> = withContext(Dispatchers.IO) {
+        repo.prepare()
+        holdingsDb.list().mapNotNull { h ->
+            val stock = repo.find(h.code) ?: return@mapNotNull null
+            val perShare = repo.annualDividendPerShare(h.code, stock.dbFile, years)
+            val annual = perShare * h.shares
+            val cost = h.costPrice * h.shares
+            Row(h, perShare, annual, cost, if (cost > 0) annual / cost * 100 else 0.0)
+        }
+    }
+
+    var reloadKey by remember { mutableStateOf(0) }
+    LaunchedEffect(reloadKey, years) { rows = load(years) }
+    fun refresh() { reloadKey++ }
+
+    val detailRow = rows?.firstOrNull { it.holding.id == detailId }
+    if (detailRow != null) {
+        DividendDetailScreen(
+            row = detailRow,
+            repo = repo,
+            years = years,
+            onBack = { detailId = null },
+            onEdit = { editHolding = detailRow.holding },
+        )
+    } else Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = { showAdd = true },
+                shape = RoundedCornerShape(16.dp),
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
+            ) { Text("+", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium) }
+        },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+            Spacer(Modifier.height(8.dp))
+            Text("红黑树", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("A股红利 · 复利成树", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(12.dp))
+            PeriodSelector(years) { y ->
+                prefs.edit { putInt("years", y) }
+                years = y
+            }
+            Spacer(Modifier.height(14.dp))
+
+            val loaded = rows
+            if (loaded == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("加载中…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                val totalCost = loaded.sumOf { it.cost }
+                val totalAnnual = loaded.sumOf { it.annual }
+                SummaryCard(totalCost, totalAnnual, if (totalCost > 0) totalAnnual / totalCost * 100 else 0.0)
+                Spacer(Modifier.height(14.dp))
+                if (loaded.isEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 96.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text("还没有持仓", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(6.dp))
+                        Text("点右下角 + 添加股票", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 96.dp),
+                    ) {
+                        items(loaded, key = { it.holding.id }) { row ->
+                            HoldingCard(row, years) { detailId = row.holding.id }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAdd) {
+        AddDialog(repo, onDismiss = { showAdd = false }) { code, name, cost, shares ->
+            holdingsDb.insert(code, name, cost, shares)
+            refresh(); showAdd = false
+        }
+    }
+    editHolding?.let { h ->
+        EditDialog(h, onDismiss = { editHolding = null },
+            onSave = { cost, shares -> holdingsDb.update(h.id, cost, shares); refresh(); editHolding = null },
+            onDelete = { holdingsDb.delete(h.id); refresh(); editHolding = null; detailId = null })
+    }
+}
+
+@Composable
+private fun PeriodSelector(years: Int, onSelect: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("估算口径", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(1, 3, 5).forEach { y ->
+                val selected = y == years
+                Surface(
+                    onClick = { onSelect(y) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                ) {
+                    Text(
+                        "近${y}年",
+                        Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Stat(label: String, value: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurface, alignEnd: Boolean = false) {
+    Column(modifier, horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(2.dp))
+        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = color)
+    }
+}
+
+@Composable
+private fun SummaryCard(totalCost: Double, totalAnnual: Double, yieldPct: Double) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Text("预计年分红", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                money(totalAnnual),
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Spacer(Modifier.height(18.dp))
+            Row(Modifier.fillMaxWidth()) {
+                Stat("总投入", money(totalCost), modifier = Modifier.weight(1f))
+                Stat("综合成本息率", pct(yieldPct), color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HoldingCard(row: Row, years: Int, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(row.holding.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(2.dp))
+                    Text(row.holding.code, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(pct(row.yieldPct), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                    Text("成本息率", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth()) {
+                Stat("持股", sharesText(row.holding.shares) + "股", modifier = Modifier.weight(1f))
+                Stat("成本价", "%.2f元".format(row.holding.costPrice), modifier = Modifier.weight(1f))
+                Stat("预计年分红", money(row.annual), color = MaterialTheme.colorScheme.error, alignEnd = true, modifier = Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "近${years}年每股分红 ¥%.4f".format(row.perShare),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** 添加持仓:先从 list.db 里选股票,再填成本和股数 */
+@Composable
+private fun AddDialog(repo: StockRepo, onDismiss: () -> Unit, onSave: (code: String, name: String, cost: Double, shares: Double) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<Stock?>(null) }
+    var cost by remember { mutableStateOf("") }
+    var shares by remember { mutableStateOf("") }
+    val matches = remember(query, selected) { if (selected == null) repo.search(query) else emptyList() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(18.dp),
+        title = { Text(if (selected == null) "添加持仓" else selected!!.name, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (selected == null) {
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
+                        label = { Text("输入代码或名称筛选") }, singleLine = true)
+                    Spacer(Modifier.height(8.dp))
+                    if (matches.isEmpty()) {
+                        Text("没有找到支持的股票", color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
+                    } else {
+                        matches.take(10).forEachIndexed { i, s ->
+                            if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            Row(
+                                Modifier.fillMaxWidth().clickable { selected = s }.padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(s.name, fontWeight = FontWeight.Medium)
+                                Text(s.code, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        "${selected!!.code} · 换一只",
+                        Modifier.fillMaxWidth().clickable { selected = null }.padding(vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(cost, { cost = it }, Modifier.fillMaxWidth(),
+                        label = { Text("成本价(元)") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(shares, { shares = it }, Modifier.fillMaxWidth(),
+                        label = { Text("持股数量(股)") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                }
+            }
+        },
+        confirmButton = {
+            val c = cost.toDoubleOrNull()
+            val n = shares.toDoubleOrNull()
+            TextButton(
+                enabled = selected != null && c != null && c > 0 && n != null && n > 0,
+                onClick = { onSave(selected!!.code, selected!!.name, c!!, n!!) }
+            ) { Text("保存", fontWeight = FontWeight.SemiBold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun EditDialog(h: Holding, onDismiss: () -> Unit, onSave: (cost: Double, shares: Double) -> Unit, onDelete: () -> Unit) {
+    var cost by remember { mutableStateOf(h.costPrice.toString()) }
+    var shares by remember { mutableStateOf(h.shares.toString()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(18.dp),
+        title = { Text("${h.name} ${h.code}", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column {
+                OutlinedTextField(cost, { cost = it }, Modifier.fillMaxWidth(),
+                    label = { Text("成本价(元)") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(shares, { shares = it }, Modifier.fillMaxWidth(),
+                    label = { Text("持股数量(股)") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+            }
+        },
+        confirmButton = {
+            val c = cost.toDoubleOrNull(); val n = shares.toDoubleOrNull()
+            Row {
+                TextButton(onClick = onDelete) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                Spacer(Modifier.width(4.dp))
+                TextButton(enabled = c != null && c > 0 && n != null && n > 0, onClick = { onSave(c!!, n!!) }) {
+                    Text("保存", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/** 分红详情页:上部持仓估值摘要,下部历史分红明细 */
+@Composable
+private fun DividendDetailScreen(row: Row, repo: StockRepo, years: Int, onBack: () -> Unit, onEdit: () -> Unit) {
+    var dividends by remember(row.holding.code) { mutableStateOf<List<Dividend>?>(null) }
+    LaunchedEffect(row.holding.code) {
+        dividends = withContext(Dispatchers.IO) {
+            repo.find(row.holding.code)?.let { repo.dividends(row.holding.code, it.dbFile) }.orEmpty()
+        }
+    }
+    BackHandler(onBack = onBack)
+
+    Column(
+        Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .systemBarsPadding()
+            .padding(horizontal = 16.dp)
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Surface(onClick = onBack, shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                Text("←", Modifier.padding(horizontal = 14.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(row.holding.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(row.holding.code, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Surface(onClick = onEdit, shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                Text("编辑", Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.padding(20.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column {
+                        Text("预计年分红", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(2.dp))
+                        Text(money(row.annual), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("成本息率", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(2.dp))
+                        Text(pct(row.yieldPct), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    Stat("持股", sharesText(row.holding.shares) + "股", modifier = Modifier.weight(1f))
+                    Stat("成本价", "%.2f元".format(row.holding.costPrice), modifier = Modifier.weight(1f))
+                    Stat("近${years}年每股", "¥%.4f".format(row.perShare), alignEnd = true, modifier = Modifier.weight(1f))
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        val loaded = dividends
+        Text(
+            if (loaded == null) "历史分红" else "历史分红 · ${loaded.size}次",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(10.dp))
+        if (loaded == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("加载中…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else if (loaded.isEmpty()) {
+            Text("暂无分红记录", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
+        } else {
+            LazyColumn(
+                Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                items(loaded) { d -> DividendItem(d) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DividendItem(d: Dividend) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(periodLabel(d.reportDate), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("每股 ¥%.4f".format(d.cashPer10 / 10), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    listOfNotNull(d.exDate?.let { "除息日 $it" }, d.status).joinToString(" · ").ifEmpty { "—" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text("每10股派 %.4f".format(d.cashPer10), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** "2026-06-30" -> "2026 中报" */
+private fun periodLabel(reportDate: String): String {
+    val year = reportDate.take(4)
+    val suffix = when {
+        reportDate.endsWith("06-30") -> "中报"
+        reportDate.endsWith("12-31") -> "年报"
+        reportDate.endsWith("03-31") -> "一季报"
+        reportDate.endsWith("09-30") -> "三季报"
+        else -> reportDate
+    }
+    return "$year $suffix"
+}
