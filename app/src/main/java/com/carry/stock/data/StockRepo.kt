@@ -8,22 +8,87 @@ data class Stock(val code: String, val name: String, val dbFile: String)
 
 data class Dividend(val reportDate: String, val exDate: String?, val cashPer10: Double, val status: String?)
 
-/** 读取 assets 里预置的股票库:list.db 定位股票,db_file 指向的库存分红明细 */
+/** 读取股票库:list.db 定位股票,db_file 指向的库存分红明细;优先本地库,缺失或旧于 assets 时用内置库 */
 class StockRepo(private val context: Context) {
     private val dir = File(context.filesDir, "databases").apply { mkdirs() }
     private val stockDbs = HashMap<String, SQLiteDatabase>()
     private lateinit var listDb: SQLiteDatabase
+    private var prepared = false
 
-    /** assets 无法被 SQLite 直接打开,启动时整体拷到私有目录。shortcut: 每次启动全量覆盖,几十KB成本可忽略;库变大后改为按版本增量更新 */
+    data class DbInfo(val updatedAt: String, val stockCount: Int, val fileCount: Int)
+
+    /**
+     * assets 无法被 SQLite 直接打开,首次启动拷到私有目录。
+     * 已有本地库且不旧于 assets 时保留本地(网络更新的库不会被内置库覆盖);assets 更新(App 升级)时才重新拷贝。
+     * shortcut: 拷贝为全量覆盖,总大小几MB可忽略;库变大后改为按版本增量更新
+     */
     fun prepare() {
-        for (name in context.assets.list("databases").orEmpty()) {
-            val target = File(dir, name)
-            File(target.path + "-tmp").let { tmp ->
-                context.assets.open("databases/$name").use { it.copyTo(tmp.outputStream()) }
-                if (!tmp.renameTo(target)) target.delete() // 已被打开的库不能覆盖,沿用旧文件,下次启动生效
+        if (prepared) return
+        val assetNames = context.assets.list("databases").orEmpty().toList()
+        val localList = File(dir, "list.db")
+        val localVersion = queryVersion(localList)
+        val assetVersion = assetsVersion(assetNames)
+        if (!localList.exists() || localVersion.isEmpty() || assetVersion > localVersion) {
+            for (name in assetNames) {
+                val target = File(dir, name)
+                File(target.path + "-tmp").let { tmp ->
+                    context.assets.open("databases/$name").use { it.copyTo(tmp.outputStream()) }
+                    if (!tmp.renameTo(target)) target.delete() // 已被打开的库不能覆盖,沿用旧文件,下次启动生效
+                }
             }
         }
-        listDb = SQLiteDatabase.openDatabase(File(dir, "list.db").path, null, SQLiteDatabase.OPEN_READONLY)
+        listDb = SQLiteDatabase.openDatabase(localList.path, null, SQLiteDatabase.OPEN_READONLY)
+        prepared = true
+    }
+
+    /** 关闭所有已打开的库连接(替换库文件前调用),下次 prepare() 会重新打开 */
+    fun close() {
+        if (::listDb.isInitialized) runCatching { listDb.close() }
+        stockDbs.values.forEach { runCatching { it.close() } }
+        stockDbs.clear()
+        prepared = false
+    }
+
+    /** 当前本地股票库信息:版本时间、股票数、行业库数;需在 IO 线程调用 */
+    fun info(): DbInfo {
+        prepare()
+        val updatedAt = listDb.rawQuery("SELECT MAX(updated_at) FROM stock_list", null).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else ""
+        }
+        val stockCount = listDb.rawQuery("SELECT COUNT(*) FROM stock_list", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+        val fileCount = listDb.rawQuery("SELECT COUNT(DISTINCT db_file) FROM stock_list", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+        return DbInfo(updatedAt, stockCount, fileCount)
+    }
+
+    private fun queryVersion(file: File): String {
+        if (!file.exists()) return ""
+        return try {
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                db.rawQuery("SELECT MAX(updated_at) FROM stock_list", null).use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else ""
+                }
+            }
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    /** assets 里 list.db 的版本:拷到缓存目录临时读取,不占用私有库目录 */
+    private fun assetsVersion(assetNames: List<String>): String {
+        if ("list.db" !in assetNames) return ""
+        val tmp = File(context.cacheDir, "assets_list.db")
+        return try {
+            context.assets.open("databases/list.db").use { ins -> tmp.outputStream().use { ins.copyTo(it) } }
+            queryVersion(tmp)
+        } catch (e: Exception) {
+            ""
+        } finally {
+            tmp.delete()
+        }
     }
 
     /** 添加持仓时搜索支持的股票,支持代码或名称模糊匹配 */

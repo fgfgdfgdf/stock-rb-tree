@@ -59,7 +59,9 @@ import com.carry.stock.data.Dividend
 import com.carry.stock.data.Holding
 import com.carry.stock.data.HoldingsBackup
 import com.carry.stock.data.HoldingsDb
+import com.carry.stock.data.RepoRef
 import com.carry.stock.data.Stock
+import com.carry.stock.data.StockDbUpdater
 import com.carry.stock.data.StockRepo
 import com.carry.stock.data.isCancelled
 import com.carry.stock.data.isPending
@@ -130,12 +132,14 @@ fun HoldingsScreen() {
     } else if (showSettings) {
         SettingsScreen(
             years = years,
+            repo = repo,
             onBack = { showSettings = false },
             onSelect = { y ->
                 prefs.edit { putInt("years", y) }
                 years = y
             },
             onImported = { refresh() },
+            onStockUpdated = { refresh() },
         )
     } else Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -218,19 +222,61 @@ fun HoldingsScreen() {
     }
 }
 
-/** 设置页:默认估算口径、持仓导出/导入(JSON)、数据来源下载地址(占位) */
+/** 设置页:默认估算口径、持仓导出/导入(JSON)、数据来源下载地址(网络更新股票库) */
 @Composable
-private fun SettingsScreen(years: Int, onBack: () -> Unit, onSelect: (Int) -> Unit, onImported: () -> Unit) {
+private fun SettingsScreen(
+    years: Int,
+    repo: StockRepo,
+    onBack: () -> Unit,
+    onSelect: (Int) -> Unit,
+    onImported: () -> Unit,
+    onStockUpdated: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     val holdingsDb = remember { HoldingsDb(context) }
-    val repo = remember { StockRepo(context) }
     var exportUri by remember { mutableStateOf(prefs.getString(KEY_EXPORT_URI, null)) }
     var importPreview by remember { mutableStateOf<HoldingsBackup.Result?>(null) }
     var existingCount by remember { mutableStateOf(0) }
+    var repoUrl by remember { mutableStateOf(prefs.getString(KEY_DATA_REPO, RepoRef.DEFAULT_URL) ?: RepoRef.DEFAULT_URL) }
+    var dbInfo by remember { mutableStateOf<StockRepo.DbInfo?>(null) }
+    var updating by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf("") }
+    var updateResult by remember { mutableStateOf<StockDbUpdater.UpdateResult?>(null) }
+    var urlError by remember { mutableStateOf<String?>(null) }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+
+    LaunchedEffect(Unit) {
+        dbInfo = withContext(Dispatchers.IO) {
+            repo.prepare()
+            repo.info()
+        }
+    }
+
+    fun startUpdate() {
+        if (updating) return
+        val ref = RepoRef.parse(repoUrl)
+        if (ref == null) {
+            urlError = "请输入 GitHub 仓库地址，例如 https://github.com/fgfgdfgdf/db-gen-stock"
+            return
+        }
+        prefs.edit { putString(KEY_DATA_REPO, repoUrl.trim()) }
+        updating = true
+        updateProgress = "正在连接仓库…"
+        scope.launch {
+            val result = StockDbUpdater.update(context, ref, repo) { msg ->
+                scope.launch { updateProgress = msg }
+            }
+            updating = false
+            updateResult = result
+            if (result is StockDbUpdater.UpdateResult.Updated) {
+                dbInfo = withContext(Dispatchers.IO) { repo.info() }
+                onStockUpdated()
+            }
+        }
+    }
 
     // 写 JSON 到指定 URI,成功返回写入条数
     suspend fun writeBackup(uri: Uri): Int? = withContext(Dispatchers.IO) {
@@ -399,19 +445,35 @@ private fun SettingsScreen(years: Int, onBack: () -> Unit, onSelect: (Int) -> Un
                 Text("数据来源下载地址", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "股票库在线更新地址，暂未开放",
+                    "默认官方仓库，可替换为自己的 GitHub 仓库（需含 db/list.db 与 db/type_*.db）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
-                    value = "",
-                    onValueChange = {},
-                    enabled = false,
+                    value = repoUrl,
+                    onValueChange = { repoUrl = it },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("https://example.com/stock-db/") },
+                    label = { Text("仓库地址") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 )
+                Spacer(Modifier.height(8.dp))
+                val info = dbInfo
+                Text(
+                    if (info == null) "当前股票库：读取中…"
+                    else "当前股票库：${info.updatedAt.take(10).ifEmpty { "未知" }} 版本 · ${info.stockCount} 只股票 · ${info.fileCount} 个行业库",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionChip("立即更新", primary = true) { startUpdate() }
+                    ActionChip("恢复默认") {
+                        repoUrl = RepoRef.DEFAULT_URL
+                        prefs.edit { putString(KEY_DATA_REPO, RepoRef.DEFAULT_URL) }
+                    }
+                }
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -475,9 +537,47 @@ private fun SettingsScreen(years: Int, onBack: () -> Unit, onSelect: (Int) -> Un
             )
         }
     }
+
+    if (updating) {
+        AlertDialog(
+            onDismissRequest = {},
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(18.dp),
+            title = { Text("正在更新股票库", fontWeight = FontWeight.SemiBold) },
+            text = { Text(updateProgress) },
+            confirmButton = {},
+        )
+    }
+    urlError?.let { err ->
+        AlertDialog(
+            onDismissRequest = { urlError = null },
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(18.dp),
+            title = { Text("地址无效", fontWeight = FontWeight.SemiBold) },
+            text = { Text(err) },
+            confirmButton = { TextButton(onClick = { urlError = null }) { Text("知道了", fontWeight = FontWeight.SemiBold) } },
+        )
+    }
+    updateResult?.let { r ->
+        val failed = r is StockDbUpdater.UpdateResult.Failed
+        val msg = when (r) {
+            is StockDbUpdater.UpdateResult.Updated -> "已更新到 ${r.version.take(10)} 版本，共 ${r.stockCount} 只股票（${r.fileCount} 个行业库）"
+            StockDbUpdater.UpdateResult.UpToDate -> "当前已是最新版本，无需更新"
+            is StockDbUpdater.UpdateResult.Failed -> "更新失败：${r.message}\n已保留原有股票库"
+        }
+        AlertDialog(
+            onDismissRequest = { updateResult = null },
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(18.dp),
+            title = { Text(if (failed) "更新失败" else "股票库更新", fontWeight = FontWeight.SemiBold) },
+            text = { Text(msg) },
+            confirmButton = { TextButton(onClick = { updateResult = null }) { Text("知道了", fontWeight = FontWeight.SemiBold) } },
+        )
+    }
 }
 
 private const val KEY_EXPORT_URI = "export_uri"
+private const val KEY_DATA_REPO = "data_repo"
 private const val MAX_BACKUP_BYTES = 1024 * 1024
 
 private fun defaultBackupName(): String =
