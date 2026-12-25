@@ -57,7 +57,7 @@
 
 - **内置库**：替换 `app/src/main/assets/databases/` 下文件 → 重新构建安装。
 - **启动逻辑**：比较 assets 与本地 `list.db` 的 `max(updated_at)`：本地缺失/损坏或 assets 更新(App 升级)时才从 assets 全量拷贝；否则保留本地（网络更新过的库不会被内置库覆盖）。`shortcut:` 全量拷贝，几 MB 可忽略；库变大后改为按版本增量拷贝。
-- **网络更新(已实现)**：仓库地址默认 `https://github.com/fgfgdfgdf/db-gen-stock`，用户可在设置页改为自己的 GitHub 仓库（需含 `db/list.db` 与 `db/type_*.db`；仅公开仓库、HTTPS）。
+- **网络更新(已实现)**：仓库地址默认 `https://github.com/fgfgdfgdf/db-gen-stock`，用户可在设置页改为自己的 GitHub 仓库（需含 `db/list.db` 与 `db/type_*.db`；仅公开仓库、HTTPS）。需 `INTERNET` 权限（仅用于股票库下载，不采集/上传数据）。
   1. 下载 `db/list.db`（主源 `raw.githubusercontent.com/<owner>/<repo>/<branch>/db/<file>`，失败自动切 jsDelivr 镜像 `cdn.jsdelivr.net/gh/<owner>/<repo>@<branch>/db/<file>`；分支默认 `main`，404 时回退 `master`）
   2. 校验 `list.db`（`stock_list` 字段/非空/quick_check、`db_file` 文件名安全），与本地版本比较：不旧于远端且文件齐全 → “已是最新”
   3. 按去重后的 `db_file` 逐个下载并校验（`dividend` 表字段、行数>0、quick_check）；单文件≤20MB、总计≤50MB

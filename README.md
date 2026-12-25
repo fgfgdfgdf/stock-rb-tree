@@ -23,6 +23,7 @@
 
 - **平台**：Android 7.0 及以上（minSdk 24）
 - **技术**：Kotlin 2.2 + Jetpack Compose（Material 3），单 Activity，无第三方框架；数据存储直接使用平台 SQLite
+- **权限**：仅 `INTERNET`（用于股票库在线更新，不采集、不上传任何数据）
 - **原则**：精简、高效、无臃肿设计
 
 ## 运行截图

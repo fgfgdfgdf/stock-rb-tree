@@ -154,6 +154,12 @@ object StockDbUpdater {
                 } finally {
                     conn.disconnect()
                 }
+            } catch (e: java.net.UnknownHostException) {
+                allNotFound = false
+                lastError = "无法解析域名，请检查网络"
+            } catch (e: java.net.SocketTimeoutException) {
+                allNotFound = false
+                lastError = "连接超时，请检查网络"
             } catch (e: Exception) {
                 allNotFound = false
                 lastError = e.message ?: "网络异常"
