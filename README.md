@@ -1,10 +1,25 @@
-# 红黑树
+<h1 align="center">红黑树</h1>
 
-> 股息是红色，背景是深色；二叉树有开花结果之意。积攒股票拿红利、股息复投，终成茂盛的财富之树。
+<p align="center">
+  <b>记录股票持仓，按历史分红估算每年现金分红与成本息率的 Android 离线应用</b>
+</p>
+
+<p align="center">
+  <a href="https://kotlinlang.org"><img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=flat-square" alt="Kotlin 2.2" /></a>
+  <a href="https://developer.android.com"><img src="https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square" alt="Android 7.0+" /></a>
+  <a href="https://developer.android.com/jetpack/compose"><img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square" alt="Jetpack Compose Material 3" /></a>
+  <img src="https://img.shields.io/badge/dependencies-0-brightgreen?style=flat-square" alt="dependencies 0" />
+  <img src="https://img.shields.io/badge/storage-SQLite-003B57?style=flat-square" alt="storage SQLite" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license MIT" /></a>
+</p>
+
+> 本项目为 [db-gen-stock](https://github.com/fgfgdfgdf/db-gen-stock) 仓库提供 Android 客户端，内置其生成的分红 SQLite 数据库，也可在应用内在线更新。
 
 ## 项目介绍
 
 红黑树是一款自用型 Android 离线应用：记录个人股票持仓，基于历史分红数据估算每年现金分红与成本息率，帮助你算清楚"每年能拿到多少股息、成本息率是多少"。
+
+名称取意：股息是红色，背景是深色；二叉树有开花结果之意——积攒红利、股息复投，终成茂盛的财富之树。
 
 - **平台**：Android 7.0 及以上（minSdk 24）
 - **技术**：Kotlin 2.2 + Jetpack Compose（Material 3），单 Activity，无第三方框架；数据存储直接使用平台 SQLite
