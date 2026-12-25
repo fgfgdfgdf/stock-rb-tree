@@ -58,7 +58,7 @@ import kotlinx.coroutines.withContext
 /** 一条持仓 + 估值结果 */
 data class Row(
     val holding: Holding,
-    val perShare: Double,   // 近12个月每股分红
+    val perShare: Double,   // 近N年平均每股年分红(税前)
     val annual: Double,    // 预计年分红 = perShare * 股数
     val cost: Double,      // 总成本 = 成本价 * 股数
     val yieldPct: Double,  // 成本息率 % = annual / cost
@@ -102,7 +102,6 @@ fun HoldingsScreen() {
         DividendDetailScreen(
             row = detailRow,
             repo = repo,
-            years = years,
             onBack = { detailId = null },
             onEdit = { editHolding = detailRow.holding },
         )
@@ -241,16 +240,11 @@ private fun PeriodSelector(years: Int, onSelect: (Int) -> Unit) {
 }
 
 @Composable
-private fun Stat(label: String, value: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurface, alignEnd: Boolean = false, compact: Boolean = false) {
+private fun Stat(label: String, value: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurface, alignEnd: Boolean = false) {
     Column(modifier, horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start) {
-        Text(label, style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(2.dp))
-        Text(
-            value,
-            style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
-            fontWeight = if (compact) FontWeight.Medium else FontWeight.SemiBold,
-            color = color,
-        )
+        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = color)
     }
 }
 
@@ -279,11 +273,9 @@ private fun SummaryCard(totalCost: Double, totalAnnual: Double, yieldPct: Double
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HoldingCard(row: Row, years: Int, onClick: () -> Unit) {
+private fun HoldingCard(row: Row, years: Int, onDetail: () -> Unit) {
     Surface(
-        onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -309,11 +301,26 @@ private fun HoldingCard(row: Row, years: Int, onClick: () -> Unit) {
                 Stat("预计年分红", money(row.annual), color = MaterialTheme.colorScheme.error, alignEnd = true, modifier = Modifier.weight(1f))
             }
             Spacer(Modifier.height(10.dp))
-            Text(
-                "近${years}年每股分红 ¥%.4f".format(row.perShare),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "近${years}年每手分红 ¥%.2f".format(row.perShare * 100),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    onClick = onDetail,
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Text(
+                        "详情",
+                        Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
         }
     }
 }
@@ -416,10 +423,27 @@ private fun EditDialog(h: Holding, onDismiss: () -> Unit, onSave: (cost: Double,
     )
 }
 
-/** 分红详情页:上部持仓估值摘要,下部历史分红明细 */
+/** 按除息年份汇总的股息;每手 = 100 股,一手股息 = 每10股派息 × 10 */
+private data class YearDividend(val year: String, val items: List<Dividend>, val perLot: Double)
+
+/** 已取消/被否决的分配不计入股息;年份取除息日所在年,未除息的按报告期年份归组 */
+private fun groupByYear(list: List<Dividend>): List<YearDividend> =
+    list.filter { it.status != "取消分配" && it.status != "股东大会否决" }
+        .groupBy { it.exDate?.take(4) ?: it.reportDate.take(4) }
+        .map { (year, items) ->
+            YearDividend(
+                year = year,
+                items = items.sortedByDescending { it.exDate ?: it.reportDate },
+                perLot = items.sumOf { it.cashPer10 } * 10,
+            )
+        }
+        .sortedByDescending { it.year }
+
+/** 分红详情页:紧凑摘要(非卡片) + 按年汇总的股息,点击年份展开当年记录 */
 @Composable
-private fun DividendDetailScreen(row: Row, repo: StockRepo, years: Int, onBack: () -> Unit, onEdit: () -> Unit) {
+private fun DividendDetailScreen(row: Row, repo: StockRepo, onBack: () -> Unit, onEdit: () -> Unit) {
     var dividends by remember(row.holding.code) { mutableStateOf<List<Dividend>?>(null) }
+    var expandedYear by remember(row.holding.code) { mutableStateOf<String?>(null) }
     LaunchedEffect(row.holding.code) {
         dividends = withContext(Dispatchers.IO) {
             repo.find(row.holding.code)?.let { repo.dividends(row.holding.code, it.dbFile) }.orEmpty()
@@ -448,74 +472,92 @@ private fun DividendDetailScreen(row: Row, repo: StockRepo, years: Int, onBack: 
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             }
         }
-        Spacer(Modifier.height(16.dp))
-        // 个股估值摘要:比首页总览块小一号(圆角/内边距更小、数字降一级字号),与总览形成层级区分
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.padding(14.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                    Column(Modifier.weight(1f)) {
-                        Text("预计年分红", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(2.dp))
-                        Text(money(row.annual), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("成本息率", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(2.dp))
-                        Text(pct(row.yieldPct), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth()) {
-                    Stat("持股", sharesText(row.holding.shares) + "股", modifier = Modifier.weight(1f), compact = true)
-                    Stat("成本价", "%.2f元".format(row.holding.costPrice), modifier = Modifier.weight(1f), compact = true)
-                    Stat("近${years}年每股", "¥%.4f".format(row.perShare), alignEnd = true, modifier = Modifier.weight(1f), compact = true)
-                }
-            }
+        Spacer(Modifier.height(14.dp))
+        // 个股摘要:直接落在页面背景上的两行紧凑信息,不用卡片、数字降级,与首页总览块(大卡片+大号数字)明显区分
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Text("预计年分红", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(6.dp))
+            Text(money(row.annual), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
+            Spacer(Modifier.weight(1f))
+            Text("成本息率", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(6.dp))
+            Text(pct(row.yieldPct), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
         }
-        Spacer(Modifier.height(18.dp))
-        val loaded = dividends
+        Spacer(Modifier.height(6.dp))
         Text(
-            if (loaded == null) "历史分红" else "历史分红 · ${loaded.size}次",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
+            "持股 ${sharesText(row.holding.shares)}股 · 成本价 %.2f元 · 每手年息 ¥%.2f".format(row.holding.costPrice, row.perShare * 100),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        Spacer(Modifier.height(14.dp))
+        val loaded = dividends
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("历史股息", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("按除息年份 · 每手 100 股", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Spacer(Modifier.height(10.dp))
         if (loaded == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("加载中…", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        } else if (loaded.isEmpty()) {
-            Text("暂无分红记录", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
         } else {
-            LazyColumn(
-                Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 24.dp),
-            ) {
-                items(loaded) { d -> DividendItem(d) }
+            val yearGroups = remember(loaded) { groupByYear(loaded) }
+            if (yearGroups.isEmpty()) {
+                Text("暂无分红记录", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
+            } else {
+                LazyColumn(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                ) {
+                    items(yearGroups, key = { it.year }) { y ->
+                        YearCard(y, expanded = expandedYear == y.year) {
+                            expandedYear = if (expandedYear == y.year) null else y.year
+                        }
+                    }
+                }
             }
         }
     }
 }
 
+/** 年份汇总卡片:默认折叠,点击展开当年的分红记录 */
 @Composable
-private fun DividendItem(d: Dividend) {
+private fun YearCard(y: YearDividend, expanded: Boolean, onToggle: () -> Unit) {
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(periodLabel(d.reportDate), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text("每股 ¥%.4f".format(d.cashPer10 / 10), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onToggle),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("${y.year}年", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("${y.items.size} 笔派息", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text("每手 ¥%.2f".format(y.perLot), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
+                Spacer(Modifier.width(10.dp))
+                Text(if (expanded) "▾" else "▸", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Spacer(Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    listOfNotNull(d.exDate?.let { "除息日 $it" }, d.status).joinToString(" · ").ifEmpty { "—" },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text("每10股派 %.4f".format(d.cashPer10), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (expanded) {
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                y.items.forEachIndexed { i, d ->
+                    if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(periodLabel(d.reportDate), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                listOfNotNull(d.exDate?.let { "除息日 $it" }, d.status).joinToString(" · ").ifEmpty { "—" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text("每手派 ¥%.2f".format(d.cashPer10 * 10), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
         }
     }
