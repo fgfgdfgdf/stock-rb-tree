@@ -1,7 +1,12 @@
 package com.carry.stock.ui
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import com.carry.stock.data.Dividend
 import com.carry.stock.data.Holding
+import com.carry.stock.data.HoldingsBackup
 import com.carry.stock.data.HoldingsDb
 import com.carry.stock.data.Stock
 import com.carry.stock.data.StockRepo
@@ -60,7 +67,12 @@ import com.carry.stock.ui.theme.Gold
 import com.carry.stock.ui.theme.GoldContainer
 import com.carry.stock.ui.theme.OnGold
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** 一条持仓 + 估值结果 */
 data class Row(
@@ -116,10 +128,15 @@ fun HoldingsScreen() {
             onEdit = { editHolding = detailRow.holding },
         )
     } else if (showSettings) {
-        SettingsScreen(years, onBack = { showSettings = false }) { y ->
-            prefs.edit { putInt("years", y) }
-            years = y
-        }
+        SettingsScreen(
+            years = years,
+            onBack = { showSettings = false },
+            onSelect = { y ->
+                prefs.edit { putInt("years", y) }
+                years = y
+            },
+            onImported = { refresh() },
+        )
     } else Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
@@ -201,9 +218,121 @@ fun HoldingsScreen() {
     }
 }
 
-/** 设置页:独立页面,含默认估算口径、数据来源下载地址、导出持仓地址(后两项仅 UI 占位,功能未实现) */
+/** 设置页:默认估算口径、持仓导出/导入(JSON)、数据来源下载地址(占位) */
 @Composable
-private fun SettingsScreen(years: Int, onBack: () -> Unit, onSelect: (Int) -> Unit) {
+private fun SettingsScreen(years: Int, onBack: () -> Unit, onSelect: (Int) -> Unit, onImported: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    val holdingsDb = remember { HoldingsDb(context) }
+    val repo = remember { StockRepo(context) }
+    var exportUri by remember { mutableStateOf(prefs.getString(KEY_EXPORT_URI, null)) }
+    var importPreview by remember { mutableStateOf<HoldingsBackup.Result?>(null) }
+    var existingCount by remember { mutableStateOf(0) }
+
+    fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+
+    // 写 JSON 到指定 URI,成功返回写入条数
+    suspend fun writeBackup(uri: Uri): Int? = withContext(Dispatchers.IO) {
+        try {
+            val holdings = holdingsDb.list()
+            val json = HoldingsBackup.toJson(holdings, SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date()))
+            val out = context.contentResolver.openOutputStream(uri, "wt") ?: return@withContext null
+            out.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+            holdings.size
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            } catch (_: Exception) {
+            }
+            scope.launch {
+                val n = writeBackup(uri)
+                if (n != null) {
+                    exportUri = uri.toString()
+                    prefs.edit { putString(KEY_EXPORT_URI, uri.toString()) }
+                    toast("已导出 $n 条持仓")
+                } else {
+                    toast("导出失败，请重试")
+                }
+            }
+        }
+    }
+
+    fun startExport() {
+        scope.launch {
+            val count = withContext(Dispatchers.IO) { holdingsDb.list().size }
+            if (count == 0) {
+                toast("暂无持仓可导出")
+                return@launch
+            }
+            val saved = exportUri
+            if (saved == null) {
+                exportPicker.launch(defaultBackupName())
+                return@launch
+            }
+            val n = writeBackup(Uri.parse(saved))
+            if (n != null) {
+                toast("已导出 $n 条持仓")
+            } else {
+                // 之前保存的位置失效(文件被删/权限回收):清除后重新选择
+                exportUri = null
+                prefs.edit { remove(KEY_EXPORT_URI) }
+                toast("原保存位置已失效，请重新选择")
+                exportPicker.launch(defaultBackupName())
+            }
+        }
+    }
+
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    try {
+                        val text = readText(context, uri, MAX_BACKUP_BYTES)
+                        if (text == null) {
+                            HoldingsBackup.Result(error = "文件无法读取或超过 1MB")
+                        } else {
+                            repo.prepare()
+                            existingCount = holdingsDb.list().size
+                            HoldingsBackup.parse(text, repo.supportedStocks())
+                        }
+                    } catch (e: Exception) {
+                        HoldingsBackup.Result(error = "读取文件失败")
+                    }
+                }
+                importPreview = result
+            }
+        }
+    }
+
+    fun doImport(entries: List<HoldingsBackup.Entry>) {
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    holdingsDb.replaceAll(entries)
+                    true
+                } catch (e: Exception) {
+                    false
+                }
+            }
+            importPreview = null
+            if (ok) {
+                onImported()
+                toast("已导入 ${entries.size} 条持仓")
+            } else {
+                toast("导入失败，现有持仓未改动")
+            }
+        }
+    }
+
     BackHandler(onBack = onBack)
     Column(
         Modifier.fillMaxSize()
@@ -236,6 +365,37 @@ private fun SettingsScreen(years: Int, onBack: () -> Unit, onSelect: (Int) -> Un
                 PeriodSelector(years, onSelect)
             }
             SectionCard {
+                Text("导出持仓", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "导出全部持仓为 JSON 备份文件，含成本价与股数，请妥善保存",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "保存地址：" + (exportUri?.let { uriLabel(Uri.parse(it)) } ?: "未设置"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionChip("导出", primary = true) { startExport() }
+                    ActionChip("更改地址") { exportPicker.launch(defaultBackupName()) }
+                }
+            }
+            SectionCard {
+                Text("导入持仓", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "从 JSON 备份文件恢复，会覆盖当前全部持仓",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                ActionChip("选择文件导入") { importPicker.launch(arrayOf("*/*")) }
+            }
+            SectionCard {
                 Text("数据来源下载地址", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -253,26 +413,117 @@ private fun SettingsScreen(years: Int, onBack: () -> Unit, onSelect: (Int) -> Un
                     placeholder = { Text("https://example.com/stock-db/") },
                 )
             }
-            SectionCard {
-                Text("导出持仓地址", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "个人持仓数据导出位置，暂未开放",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = "",
-                    onValueChange = {},
-                    enabled = false,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("/Download/红黑树-持仓.csv") },
-                )
-            }
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    importPreview?.let { r ->
+        if (r.error != null) {
+            AlertDialog(
+                onDismissRequest = { importPreview = null },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(18.dp),
+                title = { Text("导入失败", fontWeight = FontWeight.SemiBold) },
+                text = { Text(r.error) },
+                confirmButton = { TextButton(onClick = { importPreview = null }) { Text("知道了", fontWeight = FontWeight.SemiBold) } },
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { importPreview = null },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(18.dp),
+                title = { Text("导入持仓", fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Column {
+                        val total = r.entries.size + r.skipped.size
+                        Text(
+                            if (r.skipped.isEmpty()) "共 $total 条记录，全部可导入"
+                            else "共 $total 条记录，可导入 ${r.entries.size} 条，跳过 ${r.skipped.size} 条"
+                        )
+                        if (r.skipped.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            r.skipped.take(3).forEach { s ->
+                                Text("· $s", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (r.skipped.size > 3) {
+                                Text("· 其余 ${r.skipped.size - 3} 条略", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        if (r.entries.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "将清空当前 $existingCount 条持仓后写入，确认继续？",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        } else {
+                            Spacer(Modifier.height(10.dp))
+                            Text("文件中没有可导入的持仓记录", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (r.entries.isNotEmpty()) {
+                        TextButton(onClick = { doImport(r.entries) }) { Text("覆盖导入", fontWeight = FontWeight.SemiBold) }
+                    } else {
+                        TextButton(onClick = { importPreview = null }) { Text("知道了", fontWeight = FontWeight.SemiBold) }
+                    }
+                },
+                dismissButton = if (r.entries.isNotEmpty()) {
+                    { TextButton(onClick = { importPreview = null }) { Text("取消") } }
+                } else null,
+            )
+        }
+    }
+}
+
+private const val KEY_EXPORT_URI = "export_uri"
+private const val MAX_BACKUP_BYTES = 1024 * 1024
+
+private fun defaultBackupName(): String =
+    "hongheishu-holdings-" + SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date()) + ".json"
+
+/** SAF URI 转可读路径:primary:Download/a.json -> 内部存储/Download/a.json */
+private fun uriLabel(uri: Uri): String {
+    val raw = Uri.decode(uri.lastPathSegment ?: uri.toString())
+    return when {
+        raw.startsWith("primary:") -> "内部存储/" + raw.removePrefix("primary:")
+        raw.startsWith("raw:") -> raw.removePrefix("raw:")
+        else -> raw
+    }
+}
+
+/** 读取 URI 文本,超过 maxBytes 返回 null */
+private fun readText(context: Context, uri: Uri, maxBytes: Int): String? {
+    val ins = context.contentResolver.openInputStream(uri) ?: return null
+    return ins.use { input ->
+        val buf = ByteArrayOutputStream()
+        val tmp = ByteArray(8192)
+        while (true) {
+            val n = input.read(tmp)
+            if (n < 0) break
+            buf.write(tmp, 0, n)
+            if (buf.size() > maxBytes) return null
+        }
+        String(buf.toByteArray(), Charsets.UTF_8)
+    }
+}
+
+/** 设置页操作按钮(胶囊) */
+@Composable
+private fun ActionChip(label: String, primary: Boolean = false, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (primary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Text(
+            label,
+            Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+        )
     }
 }
 

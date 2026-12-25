@@ -44,4 +44,24 @@ class HoldingsDb(context: Context) : SQLiteOpenHelper(context, "holdings.db", nu
         .execSQL("UPDATE holdings SET cost_price=?, shares=? WHERE id=?", arrayOf<Any>(costPrice, shares, id))
 
     fun delete(id: Long) = writableDatabase.execSQL("DELETE FROM holdings WHERE id=?", arrayOf(id))
+
+    /** 覆盖写入:清空后按顺序插入,事务保证要么全成功要么保持原数据 */
+    fun replaceAll(list: List<HoldingsBackup.Entry>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("DELETE FROM holdings")
+            list.forEach { e ->
+                db.insert("holdings", null, ContentValues().apply {
+                    put("code", e.code)
+                    put("name", e.name)
+                    put("cost_price", e.costPrice)
+                    put("shares", e.shares)
+                })
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
 }

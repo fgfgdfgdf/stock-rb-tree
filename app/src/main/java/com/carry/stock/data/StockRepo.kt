@@ -84,6 +84,11 @@ class StockRepo(private val context: Context) {
         "SELECT total(cash_per_10)/10.0 FROM dividend WHERE code=? AND cash_per_10>0 AND ex_date >= date('now','start of year') AND ex_date <= date('now')",
         arrayOf(code)
     ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getDouble(0) else 0.0 }
+
+    /** 股票库支持的全部股票:code -> name,导入校验用 */
+    fun supportedStocks(): Map<String, String> = listDb.rawQuery("SELECT code, name FROM stock_list", null).use { c ->
+        buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
+    }
 }
 
 /** 已取消或被否决的方案不算分红 */
