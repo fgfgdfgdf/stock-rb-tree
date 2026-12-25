@@ -245,6 +245,10 @@ private fun SettingsScreen(
     var updateProgress by remember { mutableStateOf("") }
     var updateResult by remember { mutableStateOf<StockDbUpdater.UpdateResult?>(null) }
     var urlError by remember { mutableStateOf<String?>(null) }
+    var showAbout by remember { mutableStateOf(false) }
+    val versionName = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "1.0"
+    }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
@@ -475,6 +479,22 @@ private fun SettingsScreen(
                     }
                 }
             }
+            SectionCard {
+                Row(
+                    Modifier.fillMaxWidth().clickable { showAbout = true },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("关于", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "红黑树 · 版本 $versionName",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -574,9 +594,45 @@ private fun SettingsScreen(
             confirmButton = { TextButton(onClick = { updateResult = null }) { Text("知道了", fontWeight = FontWeight.SemiBold) } },
         )
     }
+    if (showAbout) {
+        AlertDialog(
+            onDismissRequest = { showAbout = false },
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(18.dp),
+            title = { Text("关于", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column {
+                    Text("红黑树", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(2.dp))
+                    Text("版本 $versionName", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "记录持仓、估算分红、积攒红利、复利成树。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text("官方仓库", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        OFFICIAL_REPO_URL,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(OFFICIAL_REPO_URL)))
+                            }
+                        },
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAbout = false }) { Text("关闭", fontWeight = FontWeight.SemiBold) } },
+        )
+    }
 }
 
 private const val KEY_EXPORT_URI = "export_uri"
+private const val OFFICIAL_REPO_URL = "https://github.com/fgfgdfgdf/stock-rb-tree"
 private const val KEY_DATA_REPO = "data_repo"
 private const val MAX_BACKUP_BYTES = 1024 * 1024
 
