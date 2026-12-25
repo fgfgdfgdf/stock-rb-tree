@@ -75,4 +75,13 @@ class StockRepo(private val context: Context) {
             }
         }
     }
+
+    /** 未实施(已公告未除息)的现金分红方案,按报告期倒序 */
+    fun pendingDividends(code: String, dbFile: String): List<Dividend> = dividends(code, dbFile).filter { it.isPending }
 }
+
+/** 已取消或被否决的方案不算分红 */
+val Dividend.isCancelled: Boolean get() = status == "取消分配" || status == "股东大会否决"
+
+/** 未实施(已公告未除息)的现金分红方案:状态不是“实施分配”,也不属于取消/否决 */
+val Dividend.isPending: Boolean get() = status != null && status != "实施分配" && !isCancelled

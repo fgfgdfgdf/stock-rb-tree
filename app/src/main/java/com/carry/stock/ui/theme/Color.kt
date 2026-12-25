@@ -13,3 +13,6 @@ val AccentBlue = Color(0xFF5B8DEF)
 val AccentRed = Color(0xFFFF5C5C)
 val RedContainer = Color(0xFF3A1E22)
 val OnRedContainer = Color(0xFFFF9E9E)
+val Gold = Color(0xFFF5B841)            // 即将分红标识/强调
+val OnGold = Color(0xFF1A1405)          // 金色底上的文字
+val GoldContainer = Color(0xFF2E2614)   // 待实施方案卡片底色

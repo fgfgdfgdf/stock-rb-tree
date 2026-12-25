@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import com.carry.stock.data.Dividend
@@ -53,6 +54,11 @@ import com.carry.stock.data.Holding
 import com.carry.stock.data.HoldingsDb
 import com.carry.stock.data.Stock
 import com.carry.stock.data.StockRepo
+import com.carry.stock.data.isCancelled
+import com.carry.stock.data.isPending
+import com.carry.stock.ui.theme.Gold
+import com.carry.stock.ui.theme.GoldContainer
+import com.carry.stock.ui.theme.OnGold
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -63,6 +69,7 @@ data class Row(
     val annual: Double,    // 预计年分红 = perShare * 股数
     val cost: Double,      // 总成本 = 成本价 * 股数
     val yieldPct: Double,  // 成本息率 % = annual / cost
+    val pending: List<Dividend>, // 未实施的分红方案(即将分红)
 )
 
 private fun money(v: Double) = "¥%,.2f".format(v)
@@ -90,7 +97,7 @@ fun HoldingsScreen() {
             val perShare = repo.annualDividendPerShare(h.code, stock.dbFile, years)
             val annual = perShare * h.shares
             val cost = h.costPrice * h.shares
-            Row(h, perShare, annual, cost, if (cost > 0) annual / cost * 100 else 0.0)
+            Row(h, perShare, annual, cost, if (cost > 0) annual / cost * 100 else 0.0, repo.pendingDividends(h.code, stock.dbFile))
         }
     }
 
@@ -340,7 +347,29 @@ private fun HoldingCard(row: Row, years: Int, onDetail: () -> Unit) {
         Column(Modifier.padding(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(row.holding.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            row.holding.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (row.pending.isNotEmpty()) {
+                            Spacer(Modifier.width(6.dp))
+                            // 即将分红标识:点击进入详情页查看方案与时间
+                            Surface(onClick = onDetail, shape = RoundedCornerShape(6.dp), color = Gold) {
+                                Text(
+                                    "即将分红",
+                                    Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = OnGold,
+                                )
+                            }
+                        }
+                    }
                     Text(row.holding.code, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Column(horizontalAlignment = Alignment.End) {
@@ -489,9 +518,9 @@ private fun EditDialog(h: Holding, onDismiss: () -> Unit, onSave: (cost: Double,
 /** 按除息年份汇总的股息;每手 = 100 股,一手股息 = 每10股派息 × 10 */
 private data class YearDividend(val year: String, val items: List<Dividend>, val perLot: Double)
 
-/** 已取消/被否决的分配不计入股息;年份取除息日所在年,未除息的按报告期年份归组 */
+/** 已取消/被否决、以及未实施(即将分红)的方案都不计入历史股息;年份取除息日所在年,未除息的按报告期年份归组 */
 private fun groupByYear(list: List<Dividend>): List<YearDividend> =
-    list.filter { it.status != "取消分配" && it.status != "股东大会否决" }
+    list.filter { !it.isPending && !it.isCancelled }
         .groupBy { it.exDate?.take(4) ?: it.reportDate.take(4) }
         .map { (year, items) ->
             YearDividend(
@@ -564,6 +593,11 @@ private fun DividendDetailScreen(row: Row, repo: StockRepo, onBack: () -> Unit, 
         }
         Spacer(Modifier.height(14.dp))
         val loaded = dividends
+        val pending = loaded.orEmpty().filter { it.isPending }
+        if (pending.isNotEmpty()) {
+            PendingDividendCard(pending)
+            Spacer(Modifier.height(14.dp))
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("历史股息", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Text("按除息年份 · 每手 100 股", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -589,6 +623,47 @@ private fun DividendDetailScreen(row: Row, repo: StockRepo, onBack: () -> Unit, 
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** 即将分红:未实施的现金分红方案,金色强调,展示报告期/进度/时间(除息日与派息日待公告) */
+@Composable
+private fun PendingDividendCard(plans: List<Dividend>) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = GoldContainer) {
+        Column(Modifier.padding(14.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Surface(shape = RoundedCornerShape(6.dp), color = Gold) {
+                    Text(
+                        "即将分红",
+                        Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = OnGold,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text("方案未实施 · 除息日待公告", style = MaterialTheme.typography.labelSmall, color = Gold)
+            }
+            plans.forEach { d ->
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(periodLabel(d.reportDate), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    Text("每手 ¥%.2f".format(d.cashPer10 * 10), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = Gold)
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "报告期 ${d.reportDate} · 进度 ${d.status ?: "—"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "除息日 待公告 · 派息日 待公告",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
