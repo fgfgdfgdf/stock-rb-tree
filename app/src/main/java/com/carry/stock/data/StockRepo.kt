@@ -78,6 +78,12 @@ class StockRepo(private val context: Context) {
 
     /** 未实施(已公告未除息)的现金分红方案,按报告期倒序 */
     fun pendingDividends(code: String, dbFile: String): List<Dividend> = dividends(code, dbFile).filter { it.isPending }
+
+    /** 本年已除息(实际已拿到)的每股现金分红合计(税前):除息日在本年且不晚于今天 */
+    fun receivedThisYearPerShare(code: String, dbFile: String): Double = stockDb(dbFile).rawQuery(
+        "SELECT total(cash_per_10)/10.0 FROM dividend WHERE code=? AND cash_per_10>0 AND ex_date >= date('now','start of year') AND ex_date <= date('now')",
+        arrayOf(code)
+    ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getDouble(0) else 0.0 }
 }
 
 /** 已取消或被否决的方案不算分红 */

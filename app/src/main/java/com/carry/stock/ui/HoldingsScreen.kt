@@ -69,6 +69,7 @@ data class Row(
     val annual: Double,    // 预计年分红 = perShare * 股数
     val cost: Double,      // 总成本 = 成本价 * 股数
     val yieldPct: Double,  // 成本息率 % = annual / cost
+    val ytd: Double,       // 本年已到手分红 = 本年已除息每股分红 * 股数
     val pending: List<Dividend>, // 未实施的分红方案(即将分红)
 )
 
@@ -97,7 +98,8 @@ fun HoldingsScreen() {
             val perShare = repo.annualDividendPerShare(h.code, stock.dbFile, years)
             val annual = perShare * h.shares
             val cost = h.costPrice * h.shares
-            Row(h, perShare, annual, cost, if (cost > 0) annual / cost * 100 else 0.0, repo.pendingDividends(h.code, stock.dbFile))
+            val ytd = repo.receivedThisYearPerShare(h.code, stock.dbFile) * h.shares
+            Row(h, perShare, annual, cost, if (cost > 0) annual / cost * 100 else 0.0, ytd, repo.pendingDividends(h.code, stock.dbFile))
         }
     }
 
@@ -160,7 +162,7 @@ fun HoldingsScreen() {
             } else {
                 val totalCost = loaded.sumOf { it.cost }
                 val totalAnnual = loaded.sumOf { it.annual }
-                SummaryCard(totalCost, totalAnnual, if (totalCost > 0) totalAnnual / totalCost * 100 else 0.0)
+                SummaryCard(totalCost, totalAnnual, if (totalCost > 0) totalAnnual / totalCost * 100 else 0.0, loaded.sumOf { it.ytd })
                 Spacer(Modifier.height(14.dp))
                 if (loaded.isEmpty()) {
                     Column(
@@ -313,7 +315,7 @@ private fun Stat(label: String, value: String, modifier: Modifier = Modifier, co
 }
 
 @Composable
-private fun SummaryCard(totalCost: Double, totalAnnual: Double, yieldPct: Double) {
+private fun SummaryCard(totalCost: Double, totalAnnual: Double, yieldPct: Double, ytd: Double) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -328,7 +330,17 @@ private fun SummaryCard(totalCost: Double, totalAnnual: Double, yieldPct: Double
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.error,
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("本年已到手", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
+                Text(money(ytd), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
+                Spacer(Modifier.weight(1f))
+                Text("按除息日统计", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth()) {
                 Stat("总投入", money(totalCost), modifier = Modifier.weight(1f))
                 Stat("综合成本息率", pct(yieldPct), color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
