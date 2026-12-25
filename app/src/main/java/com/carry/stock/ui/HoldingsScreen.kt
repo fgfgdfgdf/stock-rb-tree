@@ -612,17 +612,25 @@ private fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(14.dp))
+                    fun openUrl(url: String) {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    }
                     Text("官方仓库", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(2.dp))
                     Text(
                         OFFICIAL_REPO_URL,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(OFFICIAL_REPO_URL)))
-                            }
-                        },
+                        modifier = Modifier.clickable { openUrl(OFFICIAL_REPO_URL) },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text("数据仓库", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        DATA_REPO_URL,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { openUrl(DATA_REPO_URL) },
                     )
                 }
             },
@@ -633,6 +641,7 @@ private fun SettingsScreen(
 
 private const val KEY_EXPORT_URI = "export_uri"
 private const val OFFICIAL_REPO_URL = "https://github.com/fgfgdfgdf/stock-rb-tree"
+private const val DATA_REPO_URL = "https://github.com/fgfgdfgdf/db-gen-stock"
 private const val KEY_DATA_REPO = "data_repo"
 private const val MAX_BACKUP_BYTES = 1024 * 1024
 
