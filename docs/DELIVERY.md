@@ -10,6 +10,7 @@
 
 ### 2.1 构建与数据
 - [ ] `:app:assembleDebug` 通过，无新增错误。
+- [ ] release 构建：`:app:assembleRelease` 通过并安装启动验证；`optimization { enable = true }` 不要加 `packageScope` 限定（R8 会收窄 kotlin stdlib 可见性，启动即 `IllegalAccessError` 闪退）。
 - [ ] `assets/databases/` 内 `list.db` 每个 `db_file` 对应的文件都存在。
 - [ ] 股票库未被代码写入(只读打开)。
 - [ ] 个人库 schema 若变更，`onUpgrade` 提供迁移，不丢持仓。
