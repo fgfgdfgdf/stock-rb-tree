@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -105,6 +106,11 @@ fun HoldingsScreen() {
             onBack = { detailId = null },
             onEdit = { editHolding = detailRow.holding },
         )
+    } else if (showSettings) {
+        SettingsScreen(years, onBack = { showSettings = false }) { y ->
+            prefs.edit { putInt("years", y) }
+            years = y
+        }
     } else Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
@@ -184,37 +190,88 @@ fun HoldingsScreen() {
             onSave = { cost, shares -> holdingsDb.update(h.id, cost, shares); refresh(); editHolding = null },
             onDelete = { holdingsDb.delete(h.id); refresh(); editHolding = null; detailId = null })
     }
-    if (showSettings) {
-        SettingsDialog(years, onDismiss = { showSettings = false }) { y ->
-            prefs.edit { putInt("years", y) }
-            years = y
-        }
-    }
 }
 
-/** 设置弹窗:目前只有默认估算口径一项 */
+/** 设置页:独立页面,含默认估算口径、数据来源下载地址、导出持仓地址(后两项仅 UI 占位,功能未实现) */
 @Composable
-private fun SettingsDialog(years: Int, onDismiss: () -> Unit, onSelect: (Int) -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(18.dp),
-        title = { Text("设置", fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column {
-                Text("默认估算口径", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+private fun SettingsScreen(years: Int, onBack: () -> Unit, onSelect: (Int) -> Unit) {
+    BackHandler(onBack = onBack)
+    Column(
+        Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .systemBarsPadding()
+            .padding(horizontal = 16.dp)
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Surface(onClick = onBack, shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                Text("←", Modifier.padding(horizontal = 14.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.width(12.dp))
+            Text("设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(16.dp))
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SectionCard {
+                Text("默认估算口径", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "按近 N 年平均每股分红估算年分红与成本息率",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 PeriodSelector(years, onSelect)
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("完成", fontWeight = FontWeight.SemiBold) } },
-    )
+            SectionCard {
+                Text("数据来源下载地址", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "股票库在线更新地址，暂未开放",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = "",
+                    onValueChange = {},
+                    enabled = false,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("https://example.com/stock-db/") },
+                )
+            }
+            SectionCard {
+                Text("导出持仓地址", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "个人持仓数据导出位置，暂未开放",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = "",
+                    onValueChange = {},
+                    enabled = false,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("/Download/红黑树-持仓.csv") },
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(16.dp), content = content)
+    }
 }
 
 @Composable
