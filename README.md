@@ -90,6 +90,29 @@
 - 启动时比较内置库与本地库的 `updated_at`：本地缺失或内置库更新（App 升级）时才拷贝内置库，网络更新过的股票库不会被覆盖。
 - 在线更新时先只下载 `list.db`，比较其中的 `kv.data_version`（最新分红数据时间）：相同则“已是最新”不再下载行业库，有变化才拉取全部 `type_*.db` 并原子替换。
 
+## 常见问题
+
+### 数据不全怎么办？
+
+应用内置的股票库只是打包时的数据快照，分红数据由 [db-gen-stock](https://github.com/fgfgdfgdf/db-gen-stock) 每日自动生成，可能比内置版本更新。
+
+打开 **设置 → 数据来源下载地址 → 立即更新** 即可：应用会先只下载 `list.db` 检查是否有新数据，有更新时再拉取各行业库并替换本地数据；没有更新会提示「已是最新」，更新失败则保留原有股票库，不影响已有持仓。也可以手动把最新 db 文件放进 `app/src/main/assets/databases/` 后重新打包。
+
+### 想要的股票不存在怎么办？
+
+股票池由数据仓库的 [`config.toml`](https://github.com/fgfgdfgdf/db-gen-stock/blob/main/config.toml) 维护，当前内置 1120 只 A 股。如需新增，请向 `db-gen-stock` 仓库提交 Pull Request：在 `config.toml` 对应行业分类下添加一条记录：
+
+```toml
+[[stocks]]
+code = "600000.SH"    # 证券代码，需带交易所后缀 .SH / .SZ / .BJ
+name = "浦发银行"      # 证券简称
+type = "type_finance" # 所属行业库，需使用已有分类
+```
+
+现有行业分类：`type_finance` 金融、`type_healthcare` 医药生物、`type_consumer` 消费、`type_energy` 能源与公用事业、`type_materials` 材料、`type_manufacturing` 制造、`type_tech` 科技与传媒、`type_transport` 交通运输、`type_realestate` 地产与建筑。
+
+合并后等待数据仓库的下一次自动生成，再在应用内点击「立即更新」即可。如果不想等合并，也可以 fork `db-gen-stock`，按相同目录结构（`db/list.db` + `db/type_*.db`）维护自己的数据仓库，在 **设置 → 数据来源下载地址** 中改成自己的仓库地址后更新。
+
 ## 构建与运行
 
 环境要求：Android Studio（支持 AGP 9.5）、JDK 25、Android SDK 37。
