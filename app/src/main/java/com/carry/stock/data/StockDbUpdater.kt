@@ -54,7 +54,7 @@ object StockDbUpdater {
         data class Error(val message: String) : Download()
     }
 
-    private data class ListInfo(val version: String, val stockCount: Int, val dbFiles: List<String>)
+    private data class ListInfo(val version: String, val stockCount: Int, val dbFiles: List<String>, val dataVersion: String?)
 
     /** 拉取并更新;需在协程中调用(内部切 IO 线程),onProgress 在 IO 线程回调 */
     suspend fun update(
@@ -92,10 +92,16 @@ object StockDbUpdater {
             if (branch == null || listFile == null) return@withContext UpdateResult.Failed(lastError)
 
             val info = validateListDb(listFile) ?: return@withContext UpdateResult.Failed("远端 list.db 校验失败")
-            val localVersion = localListVersion(localDir)
-            if (localVersion.isNotEmpty() && localVersion >= info.version && info.dbFiles.all { File(localDir, it).exists() }) {
-                return@withContext UpdateResult.UpToDate
+            val filesReady = info.dbFiles.all { File(localDir, it).exists() }
+            // 优先用 list.db 的 kv.data_version 判断分红数据是否变化(生成脚本每次 update 后写入,数据无变化不改写);
+            // 远端没有该字段(旧版仓库)时退回比较 stock_list.updated_at
+            val upToDate = if (info.dataVersion != null) {
+                filesReady && localDataVersion(localDir) == info.dataVersion
+            } else {
+                val localVersion = localListVersion(localDir)
+                filesReady && localVersion.isNotEmpty() && localVersion >= info.version
             }
+            if (upToDate) return@withContext UpdateResult.UpToDate
 
             var totalBytes = listFile.length()
             val totalCount = info.dbFiles.size
@@ -115,7 +121,7 @@ object StockDbUpdater {
 
             onProgress("正在应用更新…")
             applyUpdate(localDir, workDir, info.dbFiles + "list.db", stockRepo)
-            UpdateResult.Updated(info.version, info.stockCount, totalCount)
+            UpdateResult.Updated(info.dataVersion ?: info.version, info.stockCount, totalCount)
         } catch (e: Exception) {
             UpdateResult.Failed(e.message ?: "更新异常")
         } finally {
@@ -202,7 +208,15 @@ object StockDbUpdater {
             if (files.isEmpty() || files.any { !SAFE_DB_NAME.matches(it) }) return null
             val check = db.rawQuery("PRAGMA quick_check", null).use { c -> if (c.moveToFirst()) c.getString(0) else "" }
             if (check != "ok") return null
-            ListInfo(version, count, files)
+            // kv.data_version:分红数据最新变更时间(旧版仓库可能没有该字段)
+            val dataVersion = try {
+                db.rawQuery("SELECT value FROM kv WHERE key='data_version'", null).use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) c.getString(0).takeIf { it.isNotBlank() } else null
+                }
+            } catch (e: Exception) {
+                null
+            }
+            ListInfo(version, count, files, dataVersion)
         }
     } catch (e: Exception) {
         null
@@ -237,6 +251,21 @@ object StockDbUpdater {
             }
         } catch (e: Exception) {
             ""
+        }
+    }
+
+    /** 本地 list.db 的 kv.data_version;旧版库没有该字段时返回 null */
+    private fun localDataVersion(localDir: File): String? {
+        val f = File(localDir, "list.db")
+        if (!f.exists()) return null
+        return try {
+            SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                db.rawQuery("SELECT value FROM kv WHERE key='data_version'", null).use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+                }
+            }
+        } catch (e: Exception) {
+            null
         }
     }
 

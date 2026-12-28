@@ -52,7 +52,15 @@ class StockRepo(private val context: Context) {
     /** 当前本地股票库信息:版本时间、股票数、行业库数;需在 IO 线程调用 */
     fun info(): DbInfo {
         prepare()
-        val updatedAt = listDb.rawQuery("SELECT MAX(updated_at) FROM stock_list", null).use { c ->
+        // 版本时间优先取 kv.data_version(最新分红数据变更时间),旧版库没有该字段时退回 stock_list.updated_at
+        val dataVersion = try {
+            listDb.rawQuery("SELECT value FROM kv WHERE key='data_version'", null).use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getString(0).takeIf { it.isNotBlank() } else null
+            }
+        } catch (e: Exception) {
+            null
+        }
+        val updatedAt = dataVersion ?: listDb.rawQuery("SELECT MAX(updated_at) FROM stock_list", null).use { c ->
             if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else ""
         }
         val stockCount = listDb.rawQuery("SELECT COUNT(*) FROM stock_list", null).use { c ->
